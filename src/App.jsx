@@ -1,9 +1,10 @@
-import { useState, useReducer } from 'react'
+import { useState, useReducer, useEffect } from 'react'
 import {
   LineChart, Line, BarChart, Bar, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from 'recharts'
 import './App.css'
+import { supabase } from './supabase'
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -93,6 +94,16 @@ function loadState() {
 
 function saveState(s) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)) } catch {}
+}
+
+let _supabaseTimer = null
+function saveToSupabase(s) {
+  clearTimeout(_supabaseTimer)
+  _supabaseTimer = setTimeout(async () => {
+    try {
+      await supabase.from('user_data').upsert({ id: 'dan', state: s, updated_at: new Date().toISOString() })
+    } catch (e) { console.error('Supabase save:', e) }
+  }, 1500)
 }
 
 function detectMuscleGroup(name) {
@@ -385,10 +396,14 @@ function reducer(state, action) {
     case 'SET_API_KEY':
       next = { ...state, apiKey: action.apiKey }
       break
+    case 'LOAD_REMOTE':
+      next = { ...DEFAULT_STATE, ...action.state }
+      break
     default:
       return state
   }
   saveState(next)
+  if (action.type !== 'LOAD_REMOTE') saveToSupabase(next)
   return next
 }
 
@@ -1564,6 +1579,24 @@ function BottomNav({ active, onSwitch }) {
 export default function App() {
   const [state, dispatch] = useReducer(reducer, null, loadState)
   const [view, setView] = useState('today')
+
+  // On mount: sync from Supabase. UI shows localStorage instantly; remote data updates it.
+  useEffect(() => {
+    supabase.from('user_data').select('state').eq('id', 'dan').single()
+      .then(({ data, error }) => {
+        if (data?.state) {
+          // Remote has data — hydrate
+          dispatch({ type: 'LOAD_REMOTE', state: data.state })
+        } else if (!error || error.code === 'PGRST116') {
+          // Remote empty — migrate localStorage up to Supabase
+          const local = loadState()
+          if (local.workouts.length || Object.keys(local.nutrition).length) {
+            supabase.from('user_data').upsert({ id: 'dan', state: local, updated_at: new Date().toISOString() })
+          }
+        }
+      })
+      .catch(e => console.error('Supabase load:', e))
+  }, [])
 
   const views = {
     today:     <TodayView     state={state} dispatch={dispatch} />,
